@@ -182,6 +182,15 @@ pub fn set_cloaked(hwnd: isize, cloaked: bool) {
     }
 }
 
+/// Whether DWM keeps `hwnd` off the screen (`None` when Windows cannot answer). Any cloak reason is read as "not on this desktop"
+/// here: our own main windows are never cloaked by the app itself (`set_cloaked` is the hover tip's), so a cloaked one is a window
+/// of another virtual desktop; told apart before an open request reuses it, so activating it cannot take the user there (issue 2033).
+pub fn is_cloaked(hwnd: isize) -> Option<bool> {
+    use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+    let mut v: u32 = 0;
+    unsafe { DwmGetWindowAttribute(HWND(hwnd as *mut _), DWMWA_CLOAKED, &mut v as *mut u32 as *mut _, 4) }.ok().map(|_| v != 0)
+}
+
 /// Gives a window the system's own corners back (`DWMWCP_DEFAULT`: what Windows rounds every window to). The Acrylic material asks
 /// for small corners on the way (right for a popup); a main window with Acrylic got them too and looked squarer than the other
 /// windows (issue 385). Ignored before Windows 11.
