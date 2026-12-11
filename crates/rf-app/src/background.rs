@@ -151,14 +151,30 @@ fn on_tray(e: rf_win::tray::TrayEvent, cx: &mut App) {
     use rf_win::tray::TrayEvent;
     match e {
         TrayEvent::Open => {
-            // bring an open main window forward (not whichever window comes first: that can be a pop-up), or open one (restoring
-            // the last session)
-            let first = crate::workspace::main_windows(cx).into_iter().next();
-            match first {
+            // bring an open main window forward (not whichever window comes first: that can be a pop-up), or open one. A window of
+            // another virtual desktop is left alone: activating it would carry the user to that desktop (issue 2033), so the first
+            // window of this one is picked, and a new window is opened when there is none.
+            let here = crate::workspace::main_windows(cx).into_iter().find(|w| {
+                w.update(cx, |_, window, _| {
+                    let hwnd = crate::look::window::hwnd_of(window);
+                    crate::workspace::reusable_for_launch(hwnd, rf_win::window::is_cloaked(hwnd))
+                })
+                .unwrap_or(false)
+            });
+            match here {
                 Some(w) => {
                     let _ = w.update(cx, |_, window, _| window.activate_window());
                 }
-                None => crate::open_main_window(None, None, None, cx),
+                None => {
+                    // The startup setting says what a new window opens with, and it applies as it is while no window is open at all
+                    // (its "continue" restores the saved session). With windows on other desktops the saved session is one of theirs,
+                    // whichever wrote it last: "continue" would copy that window's tabs here, so a clean window opens instead and
+                    // the other startup settings still apply (issue 2033).
+                    let would_copy = crate::workspace::any_main_window(cx)
+                        && cx.global::<crate::settings::Settings>().startup == crate::settings::StartupPref::Continue;
+                    let start = if would_copy { Some(rf_core::Location::Home) } else { None };
+                    crate::open_main_window(start, None, None, cx)
+                }
             }
         }
         TrayEvent::NewWindow => crate::open_main_window(Some(rf_core::Location::Home), None, None, cx),

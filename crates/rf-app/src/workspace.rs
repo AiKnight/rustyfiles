@@ -952,7 +952,8 @@ fn update_jump_list(places: &crate::places::Places) {
 const JUMP_LIST_SETTLE: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// Settings, asked for from outside a window (DirectLook's tray icon, the tray menu, a start with `--settings=<page>`): the window
-/// that has Settings open comes forward, on that tab; a new window is opened only when none has. WHY (issue 33: "... opens the
+/// that has Settings open comes forward, on that tab; a new window is opened only when none has on this virtual desktop (one of
+/// another desktop is left alone, not brought forward: issue 2033). WHY (issue 33: "... opens the
 /// Settings window multiple times (up to 5)"): every such request opened another window, so the five messages a tray sends for a
 /// double click made five windows. 0.8.2 made those five one request; with this a second request is harmless whoever sends it.
 /// Says whether the request is taken care of (see `route_ipc_shown`).
@@ -968,10 +969,17 @@ pub fn show_settings(cx: &mut App) -> bool {
         let Some(tab) = tab else { continue };
         let shown = handle
             .update(cx, |_, window, cx| {
+                // a window of another virtual desktop is left alone: bringing it forward would carry the user to that desktop
+                // (issue 2033), so a new Settings window opens here when every one of them is there
+                let hwnd = crate::look::window::hwnd_of(window);
+                if !reusable_for_launch(hwnd, rf_win::window::is_cloaked(hwnd)) {
+                    return false;
+                }
                 ws.update(cx, |w, cx| w.activate(tab, window, cx));
                 window.activate_window();
+                true
             })
-            .is_ok();
+            .unwrap_or(false);
         if shown {
             return true;
         }
@@ -1529,6 +1537,24 @@ fn launch_window_start(msg: &str, has_browser_window: bool, loc: Location, prefs
     WindowStart::At(loc)
 }
 
+/// Whether an open request (a second launch, the tray icon) may reuse this window. A window of another virtual desktop is cloaked by
+/// DWM, and activating it would carry the user to that desktop; when Windows cannot say, a new window on the current one is safer
+/// than a window nobody can see (issue 2033).
+pub(crate) fn reusable_for_launch(hwnd: isize, cloaked: Option<bool>) -> bool {
+    hwnd != 0 && cloaked == Some(false)
+}
+
+#[cfg(test)]
+mod reusable_for_launch_tests {
+    #[test]
+    fn only_a_window_windows_says_is_on_screen_can_be_reused() {
+        assert!(super::reusable_for_launch(42, Some(false)));
+        assert!(!super::reusable_for_launch(42, Some(true)), "another virtual desktop");
+        assert!(!super::reusable_for_launch(42, None), "no answer is not permission to activate it");
+        assert!(!super::reusable_for_launch(0, Some(false)), "no window handle");
+    }
+}
+
 pub fn route_ipc(msg: String, cx: &mut App) {
     route_ipc_shown(msg, cx);
 }
@@ -1625,16 +1651,20 @@ pub fn route_ipc_shown(msg: String, cx: &mut App) -> bool {
         let (target, sel) = (loc.clone(), select.clone());
         let ok = handle
             .update(cx, |_, window, cx| {
+                let hwnd = crate::look::window::hwnd_of(window);
+                if !reusable_for_launch(hwnd, rf_win::window::is_cloaked(hwnd)) {
+                    return false;
+                }
                 ws.update(cx, |w, cx| w.open_tab_selecting(target, sel, window, cx));
                 // In front, as Explorer's window comes: the request comes from another program (Win+E caught by the dock, the
                 // desktop, a download manager), so this program is not the one in front and a plain request to come forward was
                 // refused (issue 379). The switcher's way to the front tries harder and flashes the button at worst.
-                let hwnd = crate::look::window::hwnd_of(window);
-                if hwnd == 0 || rf_win::switcher::activate::activate(&mut rf_win::switcher::activate::Win32Ops, hwnd) == rf_win::switcher::activate::Outcome::Gone {
+                if rf_win::switcher::activate::activate(&mut rf_win::switcher::activate::Win32Ops, hwnd) == rf_win::switcher::activate::Outcome::Gone {
                     window.activate_window();
                 }
+                true
             })
-            .is_ok();
+            .unwrap_or(false);
         if ok {
             crate::shell::desktop::open::mark("main: the place is open in a new tab and the window asked to come forward");
             return true;
